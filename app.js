@@ -441,6 +441,333 @@ function renderBlock(sessionKey, block, pos) {
   return card;
 }
 
+// ---------- Progress (weight over time) ----------
+
+const KEY_PROGRESS = 'repRoster.progress.v1'; // which exercises are picked on the chart
+// Three at a time: these three colours were checked as clearly different from
+// each other (including for colour-blind viewers) on the app's dark background;
+// no fourth colour passed that check.
+const MAX_SERIES = 3;
+
+// Fixed series styles. Colour + marker shape together, so lines never rely on
+// colour alone. A picked exercise keeps its slot until un-picked, so adding or
+// removing another exercise never repaints the ones already on the chart.
+const SERIES_STYLES = [
+  { color: '#3987e5', shape: 'circle' },
+  { color: '#d95926', shape: 'square' },
+  { color: '#199e70', shape: 'triangle' }
+];
+
+// Every exercise that logs a weight, in session order (swap options included).
+function weightedExercises() {
+  const out = [];
+  const seen = new Set();
+  for (const day of ['lower', 'upper']) {
+    for (const b of SESSIONS[day].blocks) {
+      const groups = b.choices ? b.choices.map(c => c.items) : [b.items];
+      for (const items of groups) for (const it of items) {
+        if (it.log && it.log.type === 'weight' && !seen.has(it.log.id)) {
+          seen.add(it.log.id);
+          out.push({ id: it.log.id, name: it.name, day });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function dayNumber(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return Date.UTC(y, m - 1, d) / 86400000;
+}
+
+// One point per day: the heaviest set logged that day.
+function dailyBest(exerciseId) {
+  const byDate = {};
+  for (const e of getLogs(exerciseId)) {
+    if (typeof e.weight !== 'number' || !e.date) continue;
+    const cur = byDate[e.date];
+    if (!cur || e.weight > cur.weight || (e.weight === cur.weight && e.reps > cur.reps)) byDate[e.date] = e;
+  }
+  return Object.values(byDate)
+    .map(e => ({ date: e.date, t: dayNumber(e.date), weight: e.weight, reps: e.reps }))
+    .sort((a, b) => a.t - b.t);
+}
+
+// Picked exercises as [{ id, slot }]. First visit: the most recently logged exercise.
+function getPicked() {
+  // Only exercises that still have a logged weight can stay picked.
+  const valid = new Set(weightedExercises().filter(x => dailyBest(x.id).length).map(x => x.id));
+  const stored = readJSON(KEY_PROGRESS, null);
+  if (stored && Array.isArray(stored.picked)) {
+    return stored.picked.filter(p => valid.has(p.id) && p.slot >= 0 && p.slot < MAX_SERIES);
+  }
+  let latest = null;
+  for (const x of weightedExercises()) {
+    for (const e of getLogs(x.id)) {
+      if (typeof e.weight === 'number' && (!latest || e.at > latest.at)) latest = { id: x.id, at: e.at };
+    }
+  }
+  return latest ? [{ id: latest.id, slot: 0 }] : [];
+}
+
+function togglePicked(id) {
+  let picked = getPicked();
+  if (picked.some(p => p.id === id)) {
+    picked = picked.filter(p => p.id !== id);
+  } else {
+    if (picked.length >= MAX_SERIES) { toast(`Pick up to ${MAX_SERIES} at a time.`); return; }
+    const used = new Set(picked.map(p => p.slot));
+    let slot = 0;
+    while (used.has(slot)) slot++;
+    picked.push({ id, slot });
+  }
+  writeJSON(KEY_PROGRESS, { picked });
+  render();
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function s(tag, attrs, ...children) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined) el.setAttribute(k, v);
+  for (const c of children.flat()) if (c) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return el;
+}
+
+// Marker shape centred on (x, y). size ≈ 9px across.
+function marker(shape, x, y, color, ring) {
+  const common = { fill: color, stroke: ring, 'stroke-width': 2 };
+  if (shape === 'square') return s('rect', Object.assign({ x: x - 4.5, y: y - 4.5, width: 9, height: 9, rx: 1.5 }, common));
+  if (shape === 'triangle') return s('path', Object.assign({ d: `M${x},${y - 5.5} L${x + 5.5},${y + 4.5} L${x - 5.5},${y + 4.5} Z`, 'stroke-linejoin': 'round' }, common));
+  if (shape === 'diamond') return s('path', Object.assign({ d: `M${x},${y - 6} L${x + 6},${y} L${x},${y + 6} L${x - 6},${y} Z`, 'stroke-linejoin': 'round' }, common));
+  return s('circle', Object.assign({ cx: x, cy: y, r: 4.5 }, common));
+}
+
+// Small line-and-marker key, used in the legend, readout and chips.
+function seriesKey(style) {
+  return s('svg', { class: 'key', width: 28, height: 14, viewBox: '0 0 28 14', 'aria-hidden': 'true' },
+    s('line', { x1: 1, y1: 7, x2: 27, y2: 7, stroke: style.color, 'stroke-width': 2, 'stroke-linecap': 'round' }),
+    marker(style.shape, 14, 7, style.color, 'none'));
+}
+
+function niceStep(range, target) {
+  const raw = range / target;
+  const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  const n = raw / pow;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * pow;
+}
+
+const fmtShortDate = (t, withYear) => new Date(t * 86400000).toLocaleDateString(undefined,
+  withYear ? { month: 'short', year: '2-digit', timeZone: 'UTC' } : { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
+// Draws the line chart into `box` at its real pixel width, so text stays true size.
+function drawChart(box, readout, series) {
+  const W = Math.max(280, Math.round(box.clientWidth));
+  const H = 260;
+  const m = { top: 14, right: 18, bottom: 34, left: 48 };
+  const iw = W - m.left - m.right, ih = H - m.top - m.bottom;
+
+  const all = series.flatMap(sr => sr.points);
+  let tMin = Math.min(...all.map(p => p.t)), tMax = Math.max(...all.map(p => p.t));
+  if (tMax - tMin < 6) { const mid = (tMin + tMax) / 2; tMin = mid - 3; tMax = mid + 3; }
+  const tPad = (tMax - tMin) * 0.04;
+  tMin -= tPad; tMax += tPad;
+
+  let wMin = Math.min(...all.map(p => p.weight)), wMax = Math.max(...all.map(p => p.weight));
+  if (wMax - wMin < 10) { wMin -= 5; wMax += 5; }
+  const step = niceStep(wMax - wMin, 4);
+  const yMin = Math.max(0, Math.floor(wMin / step) * step);
+  const yMax = Math.ceil(wMax / step) * step;
+
+  const x = t => m.left + (t - tMin) / (tMax - tMin) * iw;
+  const y = w => m.top + (1 - (w - yMin) / (yMax - yMin)) * ih;
+
+  const svg = s('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: 'chart-svg', role: 'img',
+    'aria-label': 'Line chart of weight in pounds over time for ' + series.map(sr => sr.name).join(', ') });
+
+  // Grid + y ticks
+  const yTicks = s('g', { class: 'y-ticks' });
+  for (let v = yMin; v <= yMax + step / 1000; v += step) {
+    const yy = y(v);
+    yTicks.append(
+      s('line', { x1: m.left, x2: W - m.right, y1: yy, y2: yy, class: v === yMin ? 'axis' : 'grid' }),
+      s('text', { x: m.left - 8, y: yy, 'text-anchor': 'end', 'dominant-baseline': 'middle', class: 'tick' },
+        Number.isInteger(step) ? String(v) : v.toFixed(1))
+    );
+  }
+  svg.append(yTicks);
+
+  // X ticks: up to 4 evenly spaced dates
+  const span = tMax - tMin;
+  const withYear = span > 330;
+  const nX = Math.min(4, Math.max(2, Math.floor(iw / 75)));
+  const xTicks = s('g', { class: 'x-ticks' });
+  for (let i = 0; i < nX; i++) {
+    const t = Math.round(tMin + tPad + (span - 2 * tPad) * (i / (nX - 1)));
+    const xx = Math.min(W - m.right - 22, Math.max(m.left + 22, x(t)));
+    xTicks.append(s('text', { x: xx, y: H - 10, 'text-anchor': 'middle', class: 'tick' }, fmtShortDate(t, withYear)));
+  }
+  svg.append(xTicks);
+
+  // Lines + markers
+  const ring = getComputedStyle(document.documentElement).getPropertyValue('--surface').trim() || '#20232b';
+  for (const sr of series) {
+    if (sr.points.length > 1) {
+      svg.append(s('path', { d: sr.points.map((p, i) => (i ? 'L' : 'M') + x(p.t).toFixed(1) + ',' + y(p.weight).toFixed(1)).join(' '),
+        fill: 'none', stroke: sr.style.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+    }
+  }
+  for (const sr of series) {
+    const g = s('g');
+    sr.points.forEach(p => g.append(marker(sr.style.shape, x(p.t), y(p.weight), sr.style.color, ring)));
+    svg.append(g);
+  }
+
+  // Crosshair + tap/drag readout (snaps to the nearest logged date)
+  const dates = [...new Set(all.map(p => p.t))].sort((a, b) => a - b);
+  const cross = s('line', { y1: m.top, y2: m.top + ih, class: 'crosshair', visibility: 'hidden' });
+  const focusDots = s('g');
+  svg.append(cross, focusDots);
+
+  const defaultReadout = () => readout.replaceChildren(h('span', { class: 'readout-hint' }, 'Tap or drag on the chart to see values.'));
+  let idx = -1;
+  const show = (i) => {
+    idx = Math.max(0, Math.min(dates.length - 1, i));
+    const t = dates[idx];
+    cross.setAttribute('x1', x(t)); cross.setAttribute('x2', x(t));
+    cross.setAttribute('visibility', 'visible');
+    focusDots.replaceChildren();
+    const rows = [];
+    for (const sr of series) {
+      const p = sr.points.find(pt => pt.t === t);
+      if (!p) continue;
+      const mk = marker(sr.style.shape, x(t), y(p.weight), sr.style.color, ring);
+      mk.setAttribute('transform', `translate(${x(t)},${y(p.weight)}) scale(1.5) translate(${-x(t)},${-y(p.weight)})`);
+      focusDots.append(mk);
+      rows.push(h('div', { class: 'readout-row' }, seriesKey(sr.style),
+        h('strong', null, `${p.weight} lb × ${p.reps}`), h('span', { class: 'readout-name' }, sr.name)));
+    }
+    readout.replaceChildren(h('div', { class: 'readout-date' }, formatDate(sr0date(t))), ...rows);
+  };
+  const sr0date = t => new Date(t * 86400000).toISOString().slice(0, 10);
+  const nearest = (clientX) => {
+    const r = svg.getBoundingClientRect();
+    const px = clientX - r.left;
+    let best = 0;
+    dates.forEach((t, i) => { if (Math.abs(x(t) - px) < Math.abs(x(dates[best]) - px)) best = i; });
+    return best;
+  };
+
+  const hit = s('rect', { x: m.left - 10, y: 0, width: iw + 20, height: H, fill: 'transparent', class: 'hit' });
+  // preventDefault keeps a tap from focusing the chart (the focus ring is for keyboard use).
+  hit.addEventListener('pointerdown', ev => { ev.preventDefault(); show(nearest(ev.clientX)); });
+  hit.addEventListener('pointermove', ev => { if (ev.pointerType === 'mouse' || ev.buttons) show(nearest(ev.clientX)); });
+  svg.append(hit);
+
+  svg.setAttribute('tabindex', '0');
+  svg.addEventListener('keydown', ev => {
+    if (ev.key === 'ArrowRight') { show(idx < 0 ? 0 : idx + 1); ev.preventDefault(); }
+    if (ev.key === 'ArrowLeft') { show(idx < 0 ? dates.length - 1 : idx - 1); ev.preventDefault(); }
+  });
+
+  // Start on the latest date so the newest numbers are visible straight away.
+  box.replaceChildren(svg);
+  if (dates.length) show(dates.length - 1); else defaultReadout();
+}
+
+function renderProgress() {
+  const exercises = weightedExercises();
+  const picked = getPicked();
+  const hasAny = exercises.some(x => dailyBest(x.id).length);
+
+  const main = h('main', { class: 'session progress' },
+    h('header', { class: 'session-head' },
+      h('a', { class: 'back', href: '#', 'aria-label': 'Back to day picker' }, '‹ Days'),
+      h('h1', null, 'Progress')
+    )
+  );
+
+  if (!hasAny) {
+    main.append(h('div', { class: 'block empty' },
+      h('p', null, 'No weights logged yet.'),
+      h('p', { class: 'note' }, 'Tap “Log this” on a Lower or Upper day exercise and your weights will show up here.')));
+    return main;
+  }
+
+  // Picker: only exercises that have at least one logged weight
+  const pickedMap = new Map(picked.map(p => [p.id, p.slot]));
+  const logged = exercises.filter(x => dailyBest(x.id).length);
+  const chip = (x) => {
+    const slot = pickedMap.get(x.id);
+    const on = slot !== undefined;
+    return h('button', { type: 'button', class: 'chip' + (on ? ' on' : ''), 'aria-pressed': String(on),
+        onclick: () => togglePicked(x.id) },
+      on ? seriesKey(SERIES_STYLES[slot]) : null,
+      h('span', null, x.name));
+  };
+  const group = (day, label) => {
+    const list = logged.filter(x => x.day === day);
+    return list.length ? [h('p', { class: 'picker-day' }, label), h('div', { class: 'chips' }, list.map(chip))] : [];
+  };
+  main.append(h('section', { class: 'picker', 'aria-label': 'Choose exercises' },
+    h('p', { class: 'mode-label' }, `Exercises · pick up to ${MAX_SERIES}`),
+    group('lower', 'Lower'),
+    group('upper', 'Upper'),
+    logged.length < exercises.length
+      ? h('p', { class: 'picker-hint' }, 'Other exercises appear here once you log a weight for them.')
+      : null
+  ));
+
+  // Series in slot order (so legend order is stable)
+  const series = picked
+    .map(p => ({ id: p.id, name: exercises.find(x => x.id === p.id).name, style: SERIES_STYLES[p.slot], slot: p.slot, points: dailyBest(p.id) }))
+    .filter(sr => sr.points.length)
+    .sort((a, b) => a.slot - b.slot);
+
+  if (!series.length) {
+    main.append(h('div', { class: 'block empty' }, h('p', null, 'Pick an exercise above to see its chart.')));
+    return main;
+  }
+
+  const card = h('section', { class: 'block chart-card' });
+  card.append(h('h2', { class: 'chart-title' }, series.length === 1 ? series[0].name : 'Weight over time'));
+  card.append(h('p', { class: 'note' }, 'Heaviest set each day, in pounds.'));
+
+  if (series.length > 1) {
+    card.append(h('ul', { class: 'legend', 'aria-label': 'Legend' },
+      series.map(sr => h('li', null, seriesKey(sr.style), h('span', null, sr.name)))));
+  }
+
+  const readout = h('div', { class: 'readout', 'aria-live': 'polite' });
+  const box = h('div', { class: 'chart-box' });
+  card.append(readout, box);
+
+  // Table view (same numbers, no chart needed)
+  card.append(h('details', { class: 'table-view' },
+    h('summary', null, 'Show as table'),
+    series.map(sr => h('div', { class: 'table-block' },
+      h('p', { class: 'table-name' }, seriesKey(sr.style), h('span', null, sr.name)),
+      h('table', null,
+        h('thead', null, h('tr', null, h('th', null, 'Date'), h('th', null, 'Weight'), h('th', null, 'Reps'))),
+        h('tbody', null, sr.points.slice().reverse().map(p =>
+          h('tr', null, h('td', null, formatDate(p.date)), h('td', null, p.weight + ' lb'), h('td', null, p.reps))))
+      )))
+  ));
+
+  main.append(card);
+
+  main._afterMount = () => {
+    drawChart(box, readout, series);
+    let lastW = box.clientWidth;
+    if ('ResizeObserver' in window) {
+      new ResizeObserver(() => {
+        if (Math.abs(box.clientWidth - lastW) > 4 && box.isConnected) { lastW = box.clientWidth; drawChart(box, readout, series); }
+      }).observe(box);
+    }
+  };
+  return main;
+}
+
 // ---------- Views ----------
 
 function renderHome() {
@@ -457,7 +784,10 @@ function renderHome() {
     h('nav', { class: 'day-buttons' },
       btn('lower', 'lower'),
       btn('upper', 'upper'),
-      btn('rest', 'rest')
+      btn('rest', 'rest'),
+      h('a', { class: 'day-btn progress-btn', href: '#progress' },
+        h('span', { class: 'day-title' }, 'Progress'),
+        h('span', { class: 'day-sub' }, 'Weight over time'))
     )
   );
 }
@@ -533,8 +863,9 @@ let renderedDate = null;
 
 function render() {
   const key = location.hash.slice(1);
-  const view = SESSIONS[key] ? renderSession(key) : renderHome();
+  const view = key === 'progress' ? renderProgress() : SESSIONS[key] ? renderSession(key) : renderHome();
   document.getElementById('app').replaceChildren(view);
+  if (view._afterMount) view._afterMount();
   renderedDate = todayStr();
 }
 

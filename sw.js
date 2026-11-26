@@ -1,6 +1,6 @@
 // Offline support: keeps a copy of the app on the device.
 // When you change any app file, bump this version so phones pick up the update.
-const CACHE = 'rep-roster-v2';
+const CACHE = 'rep-roster-v3';
 
 const FILES = [
   './',

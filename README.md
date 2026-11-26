@@ -15,6 +15,7 @@ A phone-friendly planner for a fixed four-day strength program: two Lower days, 
 - **Done checkboxes:** saved between uses, cleared automatically on a new day.
 - **Log this:** on the weighted lifts (weight in lb + reps), including both halves of the superset. Knee tucks log reps only. Shows your last 3 entries. Each swap option keeps its own history. The full history is kept for the version 2 chart.
 - **Edit or delete an entry:** tap **Edit** next to any of the last 3 entries to fix the weight or reps, or to delete it (it asks first). The entry keeps its original date.
+- **Progress:** the fourth home button. Pick up to 3 exercises to see their weight over time as lines, each with its own colour and dot shape, plus a legend. Each point is the heaviest set logged that day. Tap or drag on the chart to read exact values, or open "Show as table". Exercises appear in the list once they have at least one logged weight. (The limit is 3 because no fourth colour stays clearly distinct from the others for colour-blind viewers.)
 - **Reorder blocks:** use the ▲ ▼ arrows on each block when a machine is taken. The new order is saved for that day only; tap **Reset order** to go back, or it goes back by itself the next day.
 
 ## Files
@@ -28,7 +29,7 @@ A phone-friendly planner for a fixed four-day strength program: two Lower days, 
 | `sw.js` | Offline support (keeps a copy of the app on the phone) |
 | `icon-192.png`, `icon-512.png`, `apple-touch-icon.png` | App icons |
 
-**When you change any file,** raise the version at the top of `sw.js` (currently `rep-roster-v2`; next time `rep-roster-v3`). Otherwise the phone keeps showing the old saved copy.
+**When you change any file,** raise the version at the top of `sw.js` (currently `rep-roster-v3`; next time `rep-roster-v4`). Otherwise the phone keeps showing the old saved copy.
 
 ## Installing on iPhone
 
@@ -45,7 +46,7 @@ Notes:
 ## Version 2 (not built yet)
 
 - Export and import a backup.
-- A progress chart with two tabs: (1) weight and reps over time on the weighted lifts; (2) time spent on the stair stepper.
+- A second Progress chart for time spent on the stair stepper (needs cardio minutes logging first).
 - An "Other" option on each block for typing and logging an alternative exercise.
 - Log minutes on the stair stepper or incline walk (Upper days and Rest day Option B).
 
