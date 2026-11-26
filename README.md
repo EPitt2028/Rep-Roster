@@ -14,6 +14,8 @@ A phone-friendly planner for a fixed four-day strength program: two Lower days, 
 - **Rest-day toggle:** Option A (mobility only, the default) or Option B (adds knee tucks 4×15 and a 20-minute incline walk or stair stepper). It resets to A the next day.
 - **Done checkboxes:** saved between uses, cleared automatically on a new day.
 - **Log this:** on the weighted lifts (weight in lb + reps), including both halves of the superset. Knee tucks log reps only. Shows your last 3 entries. Each swap option keeps its own history. The full history is kept for the version 2 chart.
+- **Edit or delete an entry:** tap **Edit** next to any of the last 3 entries to fix the weight or reps, or to delete it (it asks first). The entry keeps its original date.
+- **Reorder blocks:** use the ▲ ▼ arrows on each block when a machine is taken. The new order is saved for that day only; tap **Reset order** to go back, or it goes back by itself the next day.
 
 ## Files
 
@@ -26,7 +28,7 @@ A phone-friendly planner for a fixed four-day strength program: two Lower days, 
 | `sw.js` | Offline support (keeps a copy of the app on the phone) |
 | `icon-192.png`, `icon-512.png`, `apple-touch-icon.png` | App icons |
 
-**When you change any file,** change `rep-roster-v1` at the top of `sw.js` to `rep-roster-v2` (then v3, and so on). Otherwise the phone keeps showing the old saved copy.
+**When you change any file,** raise the version at the top of `sw.js` (currently `rep-roster-v2`; next time `rep-roster-v3`). Otherwise the phone keeps showing the old saved copy.
 
 ## Installing on iPhone
 
@@ -43,7 +45,6 @@ Notes:
 ## Version 2 (not built yet)
 
 - Export and import a backup.
-- Edit or delete a log entry.
 - A progress chart with two tabs: (1) weight and reps over time on the weighted lifts; (2) time spent on the stair stepper.
 - An "Other" option on each block for typing and logging an alternative exercise.
 - Log minutes on the stair stepper or incline walk (Upper days and Rest day Option B).

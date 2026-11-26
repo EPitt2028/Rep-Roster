@@ -1,6 +1,6 @@
 // Offline support: keeps a copy of the app on the device.
 // When you change any app file, bump this version so phones pick up the update.
-const CACHE = 'rep-roster-v1';
+const CACHE = 'rep-roster-v2';
 
 const FILES = [
   './',
@@ -14,7 +14,12 @@ const FILES = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  // cache: 'reload' skips the browser's short-term cache so a new version is never mixed with old files.
+  event.waitUntil(
+    caches.open(CACHE)
+      .then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {

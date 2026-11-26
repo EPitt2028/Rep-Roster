@@ -146,14 +146,36 @@ function writeJSON(key, value) {
 }
 
 // Today's state. If the stored date isn't today, start fresh:
-// all Done boxes clear and every toggle goes back to its default.
+// all Done boxes clear, every toggle goes back to its default,
+// and every session goes back to its usual block order.
 function getDay() {
   let day = readJSON(KEY_DAY, null);
   if (!day || day.date !== todayStr()) {
-    day = { date: todayStr(), done: {}, toggles: {} };
+    day = { date: todayStr(), done: {}, toggles: {}, order: {} };
     writeJSON(KEY_DAY, day);
   }
+  if (!day.order) day.order = {};
   return day;
+}
+
+// Block order for a session today (block ids). Falls back to the usual order.
+function getOrder(sessionKey, blocks) {
+  const ids = blocks.map(b => b.id);
+  const saved = (getDay().order[sessionKey] || []).filter(id => ids.includes(id));
+  ids.forEach(id => { if (!saved.includes(id)) saved.push(id); });
+  return saved;
+}
+
+function setOrder(sessionKey, ids) {
+  const day = getDay();
+  day.order[sessionKey] = ids;
+  writeJSON(KEY_DAY, day);
+}
+
+function clearOrder(sessionKey) {
+  const day = getDay();
+  delete day.order[sessionKey];
+  writeJSON(KEY_DAY, day);
 }
 
 function setDone(sessionKey, blockId, value) {
@@ -186,6 +208,23 @@ function addLog(exerciseId, entry) {
   const all = readJSON(KEY_LOGS, {});
   if (!Array.isArray(all[exerciseId])) all[exerciseId] = [];
   all[exerciseId].push(entry);
+  return writeJSON(KEY_LOGS, all);
+}
+
+// Entries are identified by their "at" timestamp (set when first saved).
+function updateLog(exerciseId, at, changes) {
+  const all = readJSON(KEY_LOGS, {});
+  const list = Array.isArray(all[exerciseId]) ? all[exerciseId] : [];
+  const entry = list.find(e => e.at === at);
+  if (!entry) return false;
+  Object.assign(entry, changes);
+  return writeJSON(KEY_LOGS, all);
+}
+
+function deleteLog(exerciseId, at) {
+  const all = readJSON(KEY_LOGS, {});
+  const list = Array.isArray(all[exerciseId]) ? all[exerciseId] : [];
+  all[exerciseId] = list.filter(e => e.at !== at);
   return writeJSON(KEY_LOGS, all);
 }
 
@@ -249,41 +288,66 @@ function renderItem(item, rerender) {
 
   const { id, type } = item.log;
   const history = getLogs(id).slice(-HISTORY_SHOWN).reverse();
+  const entryText = (e) => type === 'weight' ? `${e.weight} lb × ${e.reps}` : `${e.reps} reps`;
+
+  // One saved entry: shows the values plus an Edit button that opens
+  // an inline form to change or delete it.
+  const historyRow = (e) => {
+    const li = h('li');
+    const showRow = () => {
+      li.className = '';
+      li.replaceChildren(
+        h('span', { class: 'h-date' }, formatDate(e.date)),
+        h('span', { class: 'h-val' }, entryText(e)),
+        h('button', {
+          type: 'button', class: 'edit-btn',
+          'aria-label': `Edit ${item.name} entry from ${formatDate(e.date)}`,
+          onclick: showEdit
+        }, 'Edit')
+      );
+    };
+    const showEdit = () => {
+      const f = logFields(type, e);
+      li.className = 'editing';
+      li.replaceChildren(h('form', { class: 'log-form', onsubmit: (ev) => {
+          ev.preventDefault();
+          const values = f.read();
+          if (values && updateLog(id, e.at, values)) { toast('Entry updated.'); rerender(); }
+        }},
+        h('p', { class: 'edit-title' }, 'Edit entry from ' + formatDate(e.date)),
+        f.fields,
+        h('div', { class: 'form-actions' },
+          h('button', { type: 'submit', class: 'btn primary' }, 'Save'),
+          h('button', { type: 'button', class: 'btn', onclick: showRow }, 'Cancel')
+        ),
+        h('button', { type: 'button', class: 'btn danger', onclick: () => {
+          if (confirm(`Delete ${entryText(e)} from ${formatDate(e.date)}? This can’t be undone.`) && deleteLog(id, e.at)) {
+            toast('Entry deleted.'); rerender();
+          }
+        }}, 'Delete entry')
+      ));
+      f.first.focus();
+    };
+    showRow();
+    return li;
+  };
 
   const histList = history.length
-    ? h('ol', { class: 'history', 'aria-label': 'Last entries for ' + item.name },
-        history.map(e => h('li', null,
-          h('span', { class: 'h-date' }, formatDate(e.date)),
-          h('span', { class: 'h-val' },
-            type === 'weight' ? `${e.weight} lb × ${e.reps}` : `${e.reps} reps`)
-        )))
+    ? h('ol', { class: 'history', 'aria-label': 'Last entries for ' + item.name }, history.map(historyRow))
     : h('p', { class: 'history-empty' }, 'No entries yet.');
 
-  // Form, hidden until "Log this" is tapped
-  const weightInput = type === 'weight'
-    ? h('input', { type: 'number', inputmode: 'decimal', step: 'any', min: '0', placeholder: '0', 'aria-label': 'Weight in pounds', required: true })
-    : null;
-  const repsInput = h('input', { type: 'number', inputmode: 'numeric', step: '1', min: '1', placeholder: '0', 'aria-label': 'Reps', required: true });
-
+  // New-entry form, hidden until "Log this" is tapped
+  const f = logFields(type, null);
   const form = h('form', { class: 'log-form', hidden: true, onsubmit: (ev) => {
       ev.preventDefault();
-      const reps = Number(repsInput.value);
-      const weight = weightInput ? Number(weightInput.value) : null;
-      if (!Number.isFinite(reps) || reps <= 0 || !Number.isInteger(reps)) {
-        toast('Enter reps as a whole number.'); repsInput.focus(); return;
-      }
-      if (weightInput && (!Number.isFinite(weight) || weight < 0 || weightInput.value === '')) {
-        toast('Enter a weight in lb.'); weightInput.focus(); return;
-      }
-      const entry = { date: todayStr(), reps, at: Date.now() };
-      if (weightInput) entry.weight = weight;
-      if (addLog(id, entry)) {
+      const values = f.read();
+      if (!values) return;
+      if (addLog(id, Object.assign({ date: todayStr(), at: Date.now() }, values))) {
         toast('Logged.');
         rerender();
       }
     }},
-    weightInput ? h('label', { class: 'field' }, h('span', null, 'Weight (lb)'), weightInput) : null,
-    h('label', { class: 'field' }, h('span', null, 'Reps'), repsInput),
+    f.fields,
     h('div', { class: 'form-actions' },
       h('button', { type: 'submit', class: 'btn primary' }, 'Save'),
       h('button', { type: 'button', class: 'btn', onclick: () => {
@@ -294,19 +358,51 @@ function renderItem(item, rerender) {
 
   const logBtn = h('button', { type: 'button', class: 'btn log-btn', onclick: () => {
     form.hidden = false; logBtn.hidden = true;
-    (weightInput || repsInput).focus();
+    f.first.focus();
   }}, 'Log this');
 
   wrap.append(h('div', { class: 'log' }, logBtn, form, histList));
   return wrap;
 }
 
+// Weight/reps inputs shared by the "Log this" form and the edit form.
+// read() checks the values and returns { weight?, reps }, or null if invalid.
+function logFields(type, entry) {
+  const weightInput = type === 'weight'
+    ? h('input', { type: 'number', inputmode: 'decimal', step: 'any', min: '0', placeholder: '0',
+        'aria-label': 'Weight in pounds', required: true, value: entry ? entry.weight : null })
+    : null;
+  const repsInput = h('input', { type: 'number', inputmode: 'numeric', step: '1', min: '1', placeholder: '0',
+    'aria-label': 'Reps', required: true, value: entry ? entry.reps : null });
+
+  return {
+    first: weightInput || repsInput,
+    fields: [
+      weightInput ? h('label', { class: 'field' }, h('span', null, 'Weight (lb)'), weightInput) : null,
+      h('label', { class: 'field' }, h('span', null, 'Reps'), repsInput)
+    ],
+    read() {
+      const reps = Number(repsInput.value);
+      if (repsInput.value === '' || !Number.isInteger(reps) || reps <= 0) {
+        toast('Enter reps as a whole number.'); repsInput.focus(); return null;
+      }
+      if (!weightInput) return { reps };
+      const weight = Number(weightInput.value);
+      if (weightInput.value === '' || !Number.isFinite(weight) || weight < 0) {
+        toast('Enter a weight in lb.'); weightInput.focus(); return null;
+      }
+      return { weight, reps };
+    }
+  };
+}
+
 // ---------- Block card ----------
 
-function renderBlock(sessionKey, block) {
-  const card = h('section', { class: 'block' });
+// pos = { first, last, move(dir) } for the up/down arrows
+function renderBlock(sessionKey, block, pos) {
+  const card = h('section', { class: 'block', 'data-block': block.id });
 
-  const rerender = () => card.replaceWith(renderBlock(sessionKey, block));
+  const rerender = () => card.replaceWith(renderBlock(sessionKey, block, pos));
 
   const done = isDone(sessionKey, block.id);
   if (done) card.classList.add('done');
@@ -318,6 +414,12 @@ function renderBlock(sessionKey, block) {
 
   card.append(h('header', { class: 'block-head' },
     h('h2', { class: 'block-label' }, block.label),
+    h('div', { class: 'move' },
+      h('button', { type: 'button', class: 'move-btn move-up', disabled: pos.first,
+        'aria-label': 'Move ' + block.label + ' up', onclick: () => pos.move(-1) }, '▲'),
+      h('button', { type: 'button', class: 'move-btn move-down', disabled: pos.last,
+        'aria-label': 'Move ' + block.label + ' down', onclick: () => pos.move(1) }, '▼')
+    ),
     h('label', { class: 'done-box' }, checkbox, h('span', null, 'Done'))
   ));
 
@@ -382,11 +484,49 @@ function renderSession(key) {
     ));
   }
 
-  s.blocks
-    .filter(b => !b.when || b.when === mode)
-    .forEach(b => main.append(renderBlock(key, b)));
+  const fullOrder = getOrder(key, s.blocks);
+  const visible = fullOrder
+    .map(id => s.blocks.find(b => b.id === id))
+    .filter(b => !b.when || b.when === mode);
+
+  const reordered = fullOrder.join() !== s.blocks.map(b => b.id).join();
+  if (reordered) {
+    main.append(h('div', { class: 'order-note' },
+      h('span', null, 'Order changed for today.'),
+      h('button', { type: 'button', class: 'link-btn', onclick: () => {
+        clearOrder(key); render(); toast('Back to the usual order.');
+      }}, 'Reset order')
+    ));
+  }
+
+  visible.forEach((b, i) => main.append(renderBlock(key, b, {
+    first: i === 0,
+    last: i === visible.length - 1,
+    move: (dir) => moveBlock(key, b.id, dir, visible.map(v => v.id))
+  })));
 
   return main;
+}
+
+// Swap a block with its visible neighbour, save for today, and keep it in view.
+function moveBlock(sessionKey, blockId, dir, visibleIds) {
+  const s = SESSIONS[sessionKey];
+  const order = getOrder(sessionKey, s.blocks);
+  const neighbour = visibleIds[visibleIds.indexOf(blockId) + dir];
+  if (!neighbour) return;
+  const a = order.indexOf(blockId), b = order.indexOf(neighbour);
+  [order[a], order[b]] = [order[b], order[a]];
+  setOrder(sessionKey, order);
+  render();
+
+  const card = document.querySelector(`[data-block="${blockId}"]`);
+  if (!card) return;
+  card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  card.classList.add('moved');
+  setTimeout(() => card.classList.remove('moved'), 600);
+  const same = card.querySelector(dir < 0 ? '.move-up' : '.move-down');
+  const other = card.querySelector(dir < 0 ? '.move-down' : '.move-up');
+  (same && !same.disabled ? same : other).focus({ preventScroll: true });
 }
 
 let renderedDate = null;
@@ -410,6 +550,12 @@ render();
 // ---------- Offline + keep data ----------
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  // When a new version has been downloaded, reload once so it shows straight away.
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !reloaded) { reloaded = true; location.reload(); }
+  });
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 if (navigator.storage && navigator.storage.persist) {
